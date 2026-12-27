@@ -107,7 +107,5 @@ println("Compiling"); flush(stdout)
 @time bytes = WasmTarget.compile(entries)
 write(joinpath(OUT, "app.wasm"), bytes)
 println(length(bytes), " bytes")
-for file in ("index.html", "host.js", "worker.js")
-    cp(joinpath(@__DIR__, file), joinpath(OUT, file); force=true)
-end
+include("site.jl")
 end

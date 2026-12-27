@@ -1,8 +1,9 @@
 """Exercise the built site in Chromium: python smoke.py [screenshot folder]"""
-import functools, http.server, os, pathlib, sys, threading
+import functools, http.server, os, pathlib, re, sys, threading
 from playwright.sync_api import sync_playwright
 
 here = pathlib.Path(__file__).parent
+TOP = 34                                 # height of the title line
 shots = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -32,6 +33,9 @@ with sync_playwright() as p:
     print("phone", r)
     assert r["time"] > 0.5 and 20 < r["T"][0] < 34
     shot(page, "phone")
+    version = re.search(r'^version = "(.+)"$', (here / "../../Project.toml").read_text(), re.M)[1]
+    assert page.locator("#version").inner_text() == "v" + version
+    assert page.locator("header a").get_attribute("href") == "https://github.com/rmsrosa/RoomFlowApp.jl"
     # Drag the fan of room A one meter to the right.
     box = page.locator("#scene canvas").bounding_box()
     before = r["x"][1]
@@ -66,12 +70,12 @@ with sync_playwright() as p:
     shot(page, "desktop")
     # Nothing is selected, so the add buttons start higher. Add a heater.
     n = len(report(page)["x"])
-    page.mouse.click(64, 162); settle(page)
+    page.mouse.click(64, TOP + 162); settle(page)
     shot(page, "desktop_added")
     assert len(report(page)["x"]) == n + 1, "add"
     page.keyboard.press("Delete"); settle(page)
     assert len(report(page)["x"]) == n, "delete key"
-    page.mouse.move(180, 500); page.mouse.wheel(0, 500); settle(page)
+    page.mouse.move(180, TOP + 500); page.mouse.wheel(0, 500); settle(page)
     shot(page, "desktop_scrolled")
     page.close()
 
@@ -86,8 +90,8 @@ with sync_playwright() as p:
         return page
     page = visit(url)
     original = report(page)["code"]
-    page.mouse.click(64, 162); settle(page)           # add a heater
-    page.keyboard.press("Escape"); page.mouse.click(400, 5); settle(page)
+    page.mouse.click(64, TOP + 162); settle(page)           # add a heater
+    page.keyboard.press("Escape"); page.mouse.click(400, TOP + 5); settle(page)
     # The row of saved scenes and links follows the ready-made scenes.
     row = page.locator("#panel canvas").bounding_box()["y"] + 294
     page.mouse.click(250, row); settle(page)
@@ -119,11 +123,11 @@ with sync_playwright() as p:
     other.click("#close"); settle(other)
     # Hang an air conditioner and divide the room with a wall.
     n = len(report(other)["x"])
-    other.mouse.click(270, 118); settle(other)
+    other.mouse.click(270, TOP + 118); settle(other)
     shot(other, "conditioner")
     assert len(report(other)["x"]) == n + 1 and ".7.1." in report(other)["code"], "air conditioner"
-    other.mouse.click(400, 5); settle(other)
-    other.mouse.click(168, 162); settle(other, 3000)
+    other.mouse.click(400, TOP + 5); settle(other)
+    other.mouse.click(168, TOP + 162); settle(other, 3000)
     shot(other, "two_rooms")
     assert len(report(other)["x"]) == n + 2 and ".8.1." in report(other)["code"], "wall"
     # A window on the right wall of a room whose grid is padded.

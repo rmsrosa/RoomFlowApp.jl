@@ -55,7 +55,7 @@ end
         s = run!(Simulation(preset(k); ny=64), 10.0)
         hot = max(34.0, maximum(a -> a.kind == HEATER ? a.temperature : 0.0, s.room.items; init=0.0))
         @test all(isfinite, s.u) && all(isfinite, s.v)
-        @test minimum(s.T) >= 20 - 0.05 && maximum(s.T) <= hot + 0.05
+        @test minimum(s.T) >= (k >= 7 ? RoomFlowApp.COLDEST : 20) - 0.05 && maximum(s.T) <= hot + 0.05
         @test max_divergence(s) < 0.05
         # The net flow through all windows vanishes.
         net = sum(s.u[G+1,:]) - sum(s.u[G+s.grid.nx+1,:]) + sum(s.v[:,G+1]) - sum(s.v[:,G+s.grid.ny+1])
@@ -89,4 +89,45 @@ end
         advance!(t, s, 0.02)
     end
     @test all(x -> 0 <= x <= 5, t.x) && all(y -> 0 <= y <= 3, t.y)
+end
+
+@testset "Air conditioner" begin
+    # In an insulated room the air loses the heat that the unit removes, wherever
+    # it hangs and whichever way it blows.
+    power, depth = 9000.0, 3.0
+    for (x, side) in ((0.11, RoomFlowApp.LEFT), (4.89, RoomFlowApp.RIGHT)), y in (1.5, 2.4)
+        a = RoomFlowApp.conditioner(x, y; side, power)
+        s = Simulation(Room(5.0, 3.0, [a]), Physics(; wall=0.0, depth); ny=72)
+        @test length(s.ducts[1].outlet) == length(s.ducts[1].intake) == 5
+        removed = 0.0
+        while s.time < 60
+            removed += step!(s)*a.cooling*RoomFlowApp.WATTS_PER_BTU
+        end
+        area = count(==(0.0), s.solid)*s.grid.h^2
+        @test 34 - mean_temperature(s) ≈ removed/(1200*depth*area) rtol=0.01
+        @test removed > 0.95*60*power*0.29307
+        @test max_divergence(s) < 0.05
+    end
+    # The thermostat holds the temperature.
+    s = run!(Simulation(Room(3.0, 3.0, [RoomFlowApp.conditioner(0.11; power=18000.0)]), Physics(initial=26.0, wall=0.0); ny=48), 200.0)
+    @test 21 < mean_temperature(s) < 23.5
+    @test s.room.items[1].cooling < 4000
+end
+
+@testset "Two rooms" begin
+    @test zones(preset(8)) == [(0.0, 4.0), (4.1, 8.1)]
+    next_door(room) = (s = run!(Simulation(room; ny=48), 90.0); [mean_temperature(s, z...) for z in zones(room)])
+    closed = preset(7)
+    closed.items[1].h = 0.0
+    shut, open, fan = next_door(closed), next_door(preset(7)), next_door(preset(8))
+    println("rooms: closed ", round.(shut, digits=1), ", open ", round.(open, digits=1), ", fan ", round.(fan, digits=1))
+    @test shut[2] ≈ 34 atol=0.01
+    @test shut[1] < open[1] && open[2] < 34
+end
+
+@testset "Exact room size" begin
+    g = Simulation(Room(4.6, 3.0, [RoomFlowApp.fan(2.0)]); ny=72)
+    @test abs(RoomFlowApp.width(g.grid) - 4.6) <= g.grid.h/2
+    run!(g, 2.0)
+    @test max_divergence(g) < 0.05
 end

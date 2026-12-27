@@ -7,7 +7,11 @@ import RoomFlowApp: G, LEFT, RIGHT, BOTTOM, TOP, width, height
 
 include("colors.jl")
 
-const KIND_NAMES = ["Fan", "Window", "Block", "Table", "Chair", "Heater"]
+const KIND_NAMES = ["Fan", "Window", "Block", "Table", "Chair", "Heater", "Air conditioner", "Interior wall"]
+const ADD_NAMES = ["Fan", "Window", "Block", "Table", "Chair", "Heater", "AC", "Wall"]
+const CAPACITIES = (7000.0, 9000.0, 12000.0, 18000.0, 24000.0, 30000.0)      # BTU/h
+const CAPACITY_NAMES = ["7", "9", "12", "18", "24", "30"]
+const WIDEST = 12.0                     # m
 const VIEWS = ["Temperature", "Speed", "Vorticity"]
 const DETAILS = ["Fast", "Normal", "Fine", "Finest"]
 const DETAIL_ROWS = (48, 72, 96, 144)
@@ -15,12 +19,16 @@ const RATES = ["0.5×", "1×", "2×", "4×"]
 const RATE_VALUES = (0.5, 1.0, 2.0, 4.0)
 const HEADER = 24f0
 const ROOM_COLORS = (rgba(255,184,92), rgba(106,224,203))
+# The spaces of a scene divided by interior walls.
+const ZONE_COLORS = ((rgba(255,184,92), rgba(255,130,150), rgba(250,236,140), rgba(205,165,255)),
+                     (rgba(106,224,203), rgba(120,180,255), rgba(176,240,130), rgba(232,240,250)))
 
 mutable struct Studio                   # one room and what is shown of it
     sim::Simulation
     tracers::Tracers
     name::String
-    history::Vector{Float32}            # mean temperature every HISTORY_STEP seconds
+    # Mean temperature of each space every HISTORY_STEP seconds, NaN if there is none.
+    history::Vector{Vector{Float32}}
     display::Matrix{Float64}
     rect::Rect                          # interior of the room, in logical pixels
 end
@@ -46,9 +54,14 @@ mutable struct App
     request::Int32                      # for the host: 1 copy a link, 2 open the saved scenes
 end
 
+function new_history(sim::Simulation)
+    n = length(zones(sim.room))
+    return Vector{Float32}[Float32[k <= n ? sim.physics.initial : NaN] for k in 1:RoomFlowApp.MAX_ZONES]
+end
+
 function Studio(k::Int, physics::Physics, ny::Int)
     sim = Simulation(preset(k), physics; ny)
-    return Studio(sim, Tracers(260, sim), PRESETS[k], Float32[physics.initial],
+    return Studio(sim, Tracers(260, sim), PRESETS[k], new_history(sim),
                   zeros(size(sim.T)), Rect(0f0,0f0,0f0,0f0))
 end
 
@@ -67,8 +80,7 @@ function restart!(app::App)
     app.time = 0.0
     for s in app.studios
         reset_flow!(s.sim)
-        empty!(s.history)
-        push!(s.history, Float32(app.physics.initial))
+        s.history = new_history(s.sim)
     end
     return nothing
 end
@@ -101,8 +113,12 @@ function tick!(app::App, dtmax::Float64)
         s = app.studios[k]
         step!(s.sim, dt)
         RoomFlowApp.advance!(s.tracers, s.sim, dt)
-        if app.time + dt >= length(s.history)*HISTORY_STEP && length(s.history) < 1200
-            push!(s.history, Float32(mean_temperature(s.sim)))
+        n = length(s.history[1])
+        if app.time + dt >= n*HISTORY_STEP && n < 1200
+            spaces = zones(s.sim.room)
+            for (i, values) in enumerate(s.history)
+                push!(values, i <= length(spaces) ? Float32(mean_temperature(s.sim, spaces[i]...)) : NaN32)
+            end
         end
     end
     app.time += dt
@@ -178,13 +194,16 @@ end
 function temperature_range(app::App)
     q = app.physics
     lo, hi = min(q.outside, q.initial, q.walls), max(q.outside, q.initial, q.walls)
+    for s in app.studios, a in s.sim.room.items
+        a.kind == AC && (lo = min(lo, a.temperature - 4))
+    end
     return lo, max(hi, lo + 1)
 end
 
 function speed_scale(app::App)
     fastest = 1.0
     for s in app.studios, a in s.sim.room.items
-        a.kind == FAN && (fastest = max(fastest, 1.5a.speed))
+        (a.kind == FAN || a.kind == AC) && (fastest = max(fastest, 1.5a.speed))
     end
     return fastest
 end
@@ -276,6 +295,26 @@ function draw_item!(list, app::App, s::Studio, a::Item)
                 draw!(list, Rect(X - 2f0, Y - 5f0, 4f0, 10f0), Fill(orange))
             end
         end
+    elseif a.kind == WALL
+        # Doors have a jamb line, so that the opening is visible against the air.
+        frame, ground = rgba(52,64,84), s.rect.y + s.rect.h
+        draw!(list, Rect(left, s.rect.y, w, max(0f0, top - s.rect.y)), Fill(frame))
+        draw!(list, Rect(left, bottom, w, max(0f0, ground - bottom)), Fill(frame))
+        for Y in (top, bottom)
+            draw!(list, Rect(left, Y - 1.5f0, w, 3f0), Fill(rgba(190,200,214)))
+        end
+    elseif a.kind == AC
+        draw!(list, Rect(left, top, w, h), Fill(rgba(238,243,249)))
+        draw!(list, Rect(left, top, w, h), Stroke(rgba(120,134,154), 1f0))
+        line!(list, left + 2f0, top + 0.05f0k + 1f0, right - 2f0, top + 0.05f0k + 1f0, rgba(120,134,154), 1f0)
+        d = a.side == LEFT ? 1f0 : -1f0
+        X, Y = x, bottom
+        line!(list, left, bottom, right, bottom, rgba(40,130,230), 3f0)
+        c, e = d*Float32(cosd(a.angle)), Float32(sind(a.angle))
+        l, m = 0.28f0k, 0.06f0k
+        line!(list, X, Y, X + l*c, Y + l*e, rgba(255,255,255), 2f0)
+        draw!(list, Triangle(Vec2(X + (l+m)*c, Y + (l+m)*e), Vec2(X + l*c - m*e, Y + l*e + m*c),
+                             Vec2(X + l*c + m*e, Y + l*e - m*c)), Fill(rgba(255,255,255)))
     elseif a.kind == TABLE
         for X in (left + 0.06f0k, right - 0.06f0k)
             line!(list, X, top + 0.05f0k, X, bottom, rgba(112,72,42), max(2f0, 0.045f0k))
@@ -301,7 +340,14 @@ function draw_item!(list, app::App, s::Studio, a::Item)
     end
 end
 
-# Half extents of the area that selects an item, in meters.
+# Center and half extents of the area that selects an item, in meters.
+function area(s::Studio, a::Item)
+    H = height(s.sim.grid)
+    a.kind == WALL && return (a.x, H/2, a.w/2 + 0.02, H/2)
+    ex, ey = extent(a)
+    return (a.x, a.y, ex, ey)
+end
+
 function extent(a::Item)
     a.kind == WINDOW && return a.side <= RIGHT ? (0.05, a.h/2) : (a.h/2, 0.05)
     a.kind == FAN && return (abs(sind(a.angle))*a.h/2 + 0.08, abs(cosd(a.angle))*a.h/2 + 0.08)
@@ -342,7 +388,10 @@ function scene!(fb::Framebuffer, list::DrawList, app::App, atlas, w::Float32, h:
         set_clip!(list, r.x, r.y, r.w, r.h)
         app.streaks && streaks!(list, app, s)
         for a in s.sim.room.items
-            a.kind == WINDOW || draw_item!(list, app, s, a)
+            a.kind == WALL && draw_item!(list, app, s, a)
+        end
+        for a in s.sim.room.items
+            a.kind == WINDOW || a.kind == WALL || draw_item!(list, app, s, a)
         end
         reset_clip!(list)
         for a in s.sim.room.items
@@ -350,12 +399,14 @@ function scene!(fb::Framebuffer, list::DrawList, app::App, atlas, w::Float32, h:
         end
         if k == app.active && 1 <= app.selected <= length(s.sim.room.items)
             a = s.sim.room.items[app.selected]
-            ex, ey = extent(a)
-            pad = 5f0
-            draw!(list, Rect(px(s, a.x-ex) - pad, py(s, a.y+ey) - pad,
+            x, y, ex, ey = area(s, a)
+            pad = a.kind == WALL ? 1f0 : 5f0
+            draw!(list, Rect(px(s, x-ex) - pad, py(s, y+ey) - pad,
                              Float32(2ex)*unit(s) + 2pad, Float32(2ey)*unit(s) + 2pad),
                   Stroke(rgba(255,255,255), 1.8f0))
         end
+        spaces = zones(s.sim.room)
+        length(spaces) > 1 && temperatures!(list, atlas, s, spaces, ZONE_COLORS[app.compare ? k : 1])
         label = app.compare ? (k == 1 ? "A   " : "B   ") * s.name : s.name
         text!(list, atlas, r.x, r.y - HEADER + 1f0, label, 14f0, app.compare ? ROOM_COLORS[k] : rgba(225,235,247))
         value = "mean " * one_decimal(mean_temperature(s.sim)) * " °C"
@@ -363,6 +414,21 @@ function scene!(fb::Framebuffer, list::DrawList, app::App, atlas, w::Float32, h:
     end
     execute!(fb, list, atlas, scale, scale)
     return nothing
+end
+
+# Name and mean temperature of each space, in the color of its line in the chart.
+function temperatures!(list, atlas, s::Studio, spaces, colors)
+    for (i, (x0, x1)) in enumerate(spaces)
+        T = mean_temperature(s.sim, x0, x1)
+        isnan(T) && continue
+        room = Float32(x1 - x0)*unit(s)
+        label = one_decimal(T) * " °C"
+        room > 120 && (label = "Room " * string(i) * "   " * label)
+        w = measure_text_width(atlas, label, 13f0)
+        x = px(s, (x0 + x1)/2) - w/2
+        draw!(list, Rect(x - 7f0, s.rect.y + 5f0, w + 14f0, 21f0), Fill(rgba(10,17,32,225)))
+        text!(list, atlas, x, s.rect.y + 7f0, label, 13f0, colors[i])
+    end
 end
 
 # ------------------------------------------------------- moving the objects
@@ -383,8 +449,10 @@ function pointer!(app::App, phase::Int32, x::Float32, y::Float32)
     elseif phase == 2 && app.dragging
         s = current(app)
         a = s.sim.room.items[app.selected]
+        old = a.x
         move!(s, a, Float64((x - s.rect.x)/unit(s)) - app.grab[1],
               Float64((s.rect.y + s.rect.h - y)/unit(s)) - app.grab[2])
+        a.kind == WALL && follow!(s, a, old)
         rebuild!(s.sim)
     elseif phase == 3
         app.dragging = false
@@ -392,13 +460,13 @@ function pointer!(app::App, phase::Int32, x::Float32, y::Float32)
     return nothing
 end
 
-function select!(app::App, s::Studio, x::Float32, y::Float32)
-    X, Y = Float64((x - s.rect.x)/unit(s)), Float64((s.rect.y + s.rect.h - y)/unit(s))
+function select!(app::App, s::Studio, sx::Float32, sy::Float32)
+    X, Y = Float64((sx - s.rect.x)/unit(s)), Float64((s.rect.y + s.rect.h - sy)/unit(s))
     slack = Float64(12/unit(s))
     best = Inf
     for (i, a) in enumerate(s.sim.room.items)
-        ex, ey = extent(a)
-        dx, dy = max(abs(X-a.x) - ex, 0.0), max(abs(Y-a.y) - ey, 0.0)
+        x, y, ex, ey = area(s, a)
+        dx, dy = max(abs(X-x) - ex, 0.0), max(abs(Y-y) - ey, 0.0)
         max(dx, dy) <= slack || continue
         # Prefer an exact hit, then the smaller object.
         score = 1e3*(dx + dy) + ex*ey
@@ -411,7 +479,8 @@ function select!(app::App, s::Studio, x::Float32, y::Float32)
     end
 end
 
-"Move an item, keeping it inside the room. Windows slide along the nearest wall."
+"Move an item, keeping it inside the room. Windows slide along the nearest wall,
+air conditioners hang on it, and interior walls keep their opening."
 function move!(s::Studio, a::Item, x::Float64, y::Float64)
     W, H = width(s.sim.grid), height(s.sim.grid)
     if a.kind == WINDOW
@@ -432,20 +501,84 @@ function move!(s::Studio, a::Item, x::Float64, y::Float64)
         end
         return nothing
     end
+    if a.kind == WALL
+        a.h = clamp(a.h, 0.0, H)
+        a.x, a.y = clamp(x, 0.5, max(0.5, W - 0.5)), clamp(a.y, a.h/2, H - a.h/2)
+        return nothing
+    elseif a.kind == AC
+        # The closest vertical surface: the outer walls or a side of an interior one.
+        best, wall, side = abs(x), 0.0, LEFT
+        abs(W - x) < best && ((best, wall, side) = (abs(W - x), W, RIGHT))
+        for b in s.sim.room.items
+            b.kind == WALL || continue
+            # The unit hangs on the side of the wall where its center is.
+            face, facing = x >= b.x ? (b.x + b.w/2, LEFT) : (b.x - b.w/2, RIGHT)
+            abs(face - x) < best && ((best, wall, side) = (abs(face - x), face, facing))
+        end
+        a.side = side
+        a.x = side == LEFT ? wall + a.w/2 : wall - a.w/2
+        a.y = clamp(y, a.h/2, H - a.h/2 - 0.1)      # with space for the intake
+        return nothing
+    end
     ex, ey = a.kind == FAN ? extent(a) : (a.w/2, a.h/2)
     ex, ey = min(ex, W/2), min(ey, H/2)
     a.x, a.y = clamp(x, ex, W - ex), clamp(y, ey, H - ey)
     return nothing
 end
 
+# Move the air conditioners on a wall along with it, from its abscissa `old`.
+function follow!(s::Studio, wall::Item, old::Float64)
+    for a in s.sim.room.items
+        a.kind == AC || continue
+        attached = old + (a.side == LEFT ? 1 : -1)*(wall.w + a.w)/2
+        abs(a.x - attached) < 0.05 && (a.x += wall.x - old)
+    end
+    hang!(s)
+end
+
+# Hang the air conditioners on the closest wall again.
+function hang!(s::Studio)
+    for a in s.sim.room.items
+        a.kind == AC && move!(s, a, a.x, a.y)
+    end
+end
+
+"""
+Give the space `i` between interior walls another width. What stands to its right
+moves along, and the scene becomes wider or narrower.
+"""
+function resize_space!(app::App, s::Studio, i::Int, w::Float64)
+    room = s.sim.room
+    x0, x1 = zones(room)[i]
+    d = w - (x1 - x0)
+    for a in room.items
+        a.x > x1 - (a.kind == AC && a.side == RIGHT ? 0.2 : 0.0) && (a.x += d)
+    end
+    room.width += d
+    resized!(app, s)
+end
+
+function resized!(app::App, s::Studio)
+    regrid!(app, s)
+    for a in s.sim.room.items
+        settle!(s, a)
+    end
+    hang!(s)
+    rebuild!(s.sim)
+    restart!(app)
+end
+
 function add_item!(app::App, kind::Int32)
     s = current(app)
+    kind == WALL && length(zones(s.sim.room)) == RoomFlowApp.MAX_ZONES && return nothing
     W, H = width(s.sim.grid), height(s.sim.grid)
     a = kind == FAN ? Item(FAN, W/2, H/2, 0.12, 0.7) :
         kind == WINDOW ? Item(WINDOW, W, H/2, 0.1, 1.0; side=RIGHT) :
         kind == BLOCK ? Item(BLOCK, W/2, 0.5, 0.5, 1.0) :
         kind == TABLE ? Item(TABLE, W/2, 0.375, 1.0, 0.75) :
         kind == CHAIR ? Item(CHAIR, W/2, 0.5, 0.5, 1.0) :
+        kind == AC ? RoomFlowApp.conditioner(0.11) :
+        kind == WALL ? RoomFlowApp.interior_wall(W/2) :
                         Item(HEATER, W/2, 0.3, 0.8, 0.6; temperature=60.0)
     move!(s, a, a.x, a.y)
     push!(s.sim.room.items, a)
@@ -463,6 +596,7 @@ function delete_item!(app::App)
         i == app.selected || push!(kept, a)
     end
     s.sim.room.items = kept
+    hang!(s)
     app.selected = 0
     app.dragging = false
     rebuild!(s.sim)
@@ -512,7 +646,7 @@ function scene_list!(ui, app::App)
     if button!(ui, "back", "Back to controls"; w=306f0)
         app.scenes_open = false
     end
-    ui_label!(ui, app.compare ? (app.active == 1 ? "Load into room A" : "Load into room B") : "Load a scene")
+    ui_label!(ui, app.compare ? (app.active == 1 ? "Load into scene A" : "Load into scene B") : "Load a scene")
     for (i, name) in enumerate(PRESETS)
         if button!(ui, "scene$i", name; w=306f0, variant=name == current(app).name ? VARIANT_PRIMARY : VARIANT_SECONDARY)
             load_scene!(app, i)
@@ -531,11 +665,11 @@ function controls!(ui, app::App)
     selected_controls!(ui, app)
 
     s = current(app)
-    ui_label!(ui, app.compare ? (app.active == 1 ? "Add to room A" : "Add to room B") : "Add to the room")
-    for kinds in ((FAN, WINDOW, HEATER), (TABLE, CHAIR, BLOCK))
+    ui_label!(ui, app.compare ? (app.active == 1 ? "Add to scene A" : "Add to scene B") : "Add to the scene")
+    for kinds in ((FAN, WINDOW, AC), (HEATER, WALL, BLOCK), (TABLE, CHAIR))
         begin_hstack!(ui; height=36f0, gap=6f0)
         for kind in kinds
-            button!(ui, KIND_NAMES[kind], KIND_NAMES[kind]; w=98f0) && add_item!(app, kind)
+            button!(ui, ADD_NAMES[kind], ADD_NAMES[kind]; w=98f0) && add_item!(app, kind)
         end
         end_container!(ui)
     end
@@ -545,7 +679,7 @@ function controls!(ui, app::App)
     button!(ui, "link", "Copy link"; w=149f0) && (app.request = 1)
     end_container!(ui)
 
-    compare = ui_toggle!(ui, widget_id("compare"), "Compare two rooms", app.compare)
+    compare = ui_toggle!(ui, widget_id("compare"), "Compare two scenes", app.compare)
     if compare != app.compare
         app.compare = compare
         # The hidden room has not advanced: start both again from the same state.
@@ -570,34 +704,48 @@ function controls!(ui, app::App)
     ui_label!(ui, "Speed   (running at " * one_decimal(app.actual) * "×)")
     app.rate = ui_segmented!(ui, widget_id("rate"), RATES, app.rate; height=34f0)
 
+    size_controls!(ui, app) && return nothing
     physics_controls!(ui, app)
 
     ui_label!(ui, "Grid")
     detail = ui_segmented!(ui, widget_id("detail"), DETAILS, app.detail; height=34f0)
-    W = slider!(ui, "room_w", "Room width (m)", s.sim.room.width, 2, 8; step=0.5)
-    H = slider!(ui, "room_h", "Room height (m)", s.sim.room.height, 2, 4; step=0.5)
     if detail != app.detail
         app.detail = detail
         for t in app.studios
             regrid!(app, t)
         end
         restart!(app)
-    elseif W != s.sim.room.width || H != s.sim.room.height
-        s.sim.room.width, s.sim.room.height = W, H
-        regrid!(app, s)
-        w, h = width(s.sim.grid), height(s.sim.grid)
-        for a in s.sim.room.items
-            a.kind == WINDOW && a.side == RIGHT && (a.x = w)
-            a.kind == WINDOW && a.side == TOP && (a.y = h)
-            move!(s, a, a.x, a.y)
-        end
-        rebuild!(s.sim)
-        restart!(app)
     end
     ui_label!(ui, string(s.sim.grid.nx) * " × " * string(s.sim.grid.ny) * " cells of " *
               one_decimal(100s.sim.grid.h) * " cm, " * two_decimals(width(s.sim.grid)) * " × " *
               two_decimals(height(s.sim.grid)) * " m"; size_px=13f0)
     return nothing
+end
+
+# Returns whether a size changed.
+function size_controls!(ui, app::App)
+    s, q = current(app), app.physics
+    room = s.sim.room
+    spaces = zones(room)
+    ui_label!(ui, app.compare ? (app.active == 1 ? "Room sizes in A" : "Room sizes in B") : "Room sizes")
+    for (i, (x0, x1)) in enumerate(spaces)
+        w = x1 - x0
+        widest = max(w, min(8.0, WIDEST - room.width + w))
+        label = length(spaces) == 1 ? "Width (m)" : "Room " * string(i) * " width (m)"
+        new = slider!(ui, "space$i", label, w, 1, widest; step=0.1)
+        if abs(new - w) > 0.02
+            resize_space!(app, s, i, new)
+            return true
+        end
+    end
+    H = slider!(ui, "room_h", "Height (m)", room.height, 2, 4; step=0.1)
+    if abs(H - room.height) > 0.02
+        room.height = H
+        resized!(app, s)
+        return true
+    end
+    q.depth = slider!(ui, "depth", "Depth, for the AC (m)", q.depth, 1, 10; step=0.5)
+    return false
 end
 
 function selected_controls!(ui, app::App)
@@ -609,6 +757,7 @@ function selected_controls!(ui, app::App)
     end
     a = items[app.selected]
     before = (a.w, a.h, a.speed, a.angle, a.temperature)
+    moved = false
     begin_hstack!(ui; height=36f0, gap=8f0)
     ui_label!(ui, KIND_NAMES[a.kind]; bold=true, weight=1f0)
     delete = button!(ui, "delete", "Delete")
@@ -623,13 +772,33 @@ function selected_controls!(ui, app::App)
         a.h = slider!(ui, "diameter", "Diameter (m)", a.h, 0.3, 1.5; step=0.05)
     elseif a.kind == WINDOW
         a.h = slider!(ui, "opening", "Opening (m)", a.h, 0.2, 3; step=0.1)
+    elseif a.kind == AC
+        ui_label!(ui, "Capacity (thousand BTU/h)"; size_px=13f0)
+        chosen = 1
+        for i in eachindex(CAPACITIES)
+            abs(CAPACITIES[i] - a.power) < abs(CAPACITIES[chosen] - a.power) && (chosen = i)
+        end
+        picked = Int(ui_segmented!(ui, widget_id("capacity"), CAPACITY_NAMES, Int32(chosen); height=34f0))
+        picked != chosen && (a.power = CAPACITIES[picked])
+        a.temperature = slider!(ui, "thermostat", "Thermostat (°C)", a.temperature, 16, 30; step=1)
+        a.speed = slider!(ui, "ac_speed", "Air speed (m/s)", a.speed, 0.3, 2; step=0.1)
+        a.angle = slider!(ui, "louver", "Louver, degrees down", a.angle, 30, 90; step=5)
+        ui_label!(ui, "Removing " * string(100round(Int, a.cooling/100)) * " BTU/h, blowing at " *
+                      one_decimal(a.supply) * " °C"; size_px=13f0)
+    elseif a.kind == WALL
+        bottom = a.y - a.h/2
+        H = s.sim.room.height
+        a.h = slider!(ui, "door", "Opening height (m)", a.h, 0, H; step=0.1)
+        new = slider!(ui, "sill", "Opening starts at (m)", bottom, 0, H; step=0.1)
+        moved = abs(new - bottom) > 0.02
+        a.y = clamp((moved ? new : bottom) + a.h/2, a.h/2, H - a.h/2)
     else
         a.w = slider!(ui, "item_w", "Width (m)", a.w, 0.1, 3; step=0.05)
         a.h = slider!(ui, "item_h", "Height (m)", a.h, 0.1, 3; step=0.05)
         a.kind == HEATER && (a.temperature = slider!(ui, "item_t", "Temperature (°C)", a.temperature, 0, 90; step=1))
     end
-    if before != (a.w, a.h, a.speed, a.angle, a.temperature)
-        grounded = before[2] != a.h && a.kind >= BLOCK && abs(a.y - before[2]/2) < 0.02
+    if moved || before != (a.w, a.h, a.speed, a.angle, a.temperature)
+        grounded = before[2] != a.h && BLOCK <= a.kind <= HEATER && abs(a.y - before[2]/2) < 0.02
         move!(s, a, a.x, grounded ? a.h/2 : a.y)
         rebuild!(s.sim)
     end
@@ -679,10 +848,10 @@ function chart_range(app::App)
     longest = 1
     for k in 1:2
         visible(app, k) || continue
-        for T in app.studios[k].history
-            lo, hi = min(lo, Float64(T)), max(hi, Float64(T))
+        for values in app.studios[k].history, T in values
+            isnan(T) || ((lo, hi) = (min(lo, Float64(T)), max(hi, Float64(T))))
         end
-        longest = max(longest, length(app.studios[k].history))
+        longest = max(longest, length(app.studios[k].history[1]))
     end
     return lo, hi, longest
 end
@@ -702,16 +871,20 @@ function chart!(list, app::App, r::Rect, atlas)
     text!(list, atlas, right - measure_text_width(atlas, label, 11f0), bottom + 3f0, label, 11f0, ink)
     for k in 1:2
         visible(app, k) || continue
-        values = app.studios[k].history
-        # At most 150 segments however long the run is.
-        stride = 1 + length(values) ÷ 150
-        color = ROOM_COLORS[k]
-        X(i) = left + Float32((i-1)*HISTORY_STEP/span)*(right - left)
-        i = 1
-        while i < length(values)
-            j = min(i + stride, length(values))
-            line!(list, X(i), Y(Float64(values[i])), X(j), Y(Float64(values[j])), color, 2f0)
-            i = j
+        for (z, values) in enumerate(app.studios[k].history)
+            color = ZONE_COLORS[app.compare ? k : 1][z]
+            # At most 150 segments however long the run is.
+            stride = 1 + length(values) ÷ 150
+            i = 1
+            while i < length(values)
+                j = min(i + stride, length(values))
+                a, b = values[i], values[j]
+                if !isnan(a) && !isnan(b)
+                    line!(list, left + Float32((i-1)*HISTORY_STEP/span)*(right - left), Y(Float64(a)),
+                          left + Float32((j-1)*HISTORY_STEP/span)*(right - left), Y(Float64(b)), color, 2f0)
+                end
+                i = j
+            end
         end
     end
 end

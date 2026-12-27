@@ -66,7 +66,7 @@ with sync_playwright() as p:
     shot(page, "desktop")
     # Nothing is selected, so the add buttons start higher. Add a heater.
     n = len(report(page)["x"])
-    page.mouse.click(270, 118); settle(page)
+    page.mouse.click(64, 162); settle(page)
     shot(page, "desktop_added")
     assert len(report(page)["x"]) == n + 1, "add"
     page.keyboard.press("Delete"); settle(page)
@@ -86,10 +86,10 @@ with sync_playwright() as p:
         return page
     page = visit(url)
     original = report(page)["code"]
-    page.mouse.click(270, 118); settle(page)           # add a heater
+    page.mouse.click(64, 162); settle(page)           # add a heater
     page.keyboard.press("Escape"); page.mouse.click(400, 5); settle(page)
     # The row of saved scenes and links follows the ready-made scenes.
-    row = page.locator("#panel canvas").bounding_box()["y"] + 250
+    row = page.locator("#panel canvas").bounding_box()["y"] + 294
     page.mouse.click(250, row); settle(page)
     shot(page, "link")
     link = page.evaluate("navigator.clipboard.readText()")
@@ -116,6 +116,16 @@ with sync_playwright() as p:
     other.mouse.click(90, row); settle(other)
     other.click("li button:last-child"); settle(other)
     assert other.locator("li").count() == 0, "delete saved"
+    other.click("#close"); settle(other)
+    # Hang an air conditioner and divide the room with a wall.
+    n = len(report(other)["x"])
+    other.mouse.click(270, 118); settle(other)
+    shot(other, "conditioner")
+    assert len(report(other)["x"]) == n + 1 and ".7.1." in report(other)["code"], "air conditioner"
+    other.mouse.click(400, 5); settle(other)
+    other.mouse.click(168, 162); settle(other, 3000)
+    shot(other, "two_rooms")
+    assert len(report(other)["x"]) == n + 2 and ".8.1." in report(other)["code"], "wall"
     context.close()
     assert not errors, errors
     browser.close()

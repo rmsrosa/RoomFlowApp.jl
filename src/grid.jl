@@ -13,10 +13,10 @@ struct Grid
     h::Float64
 end
 
-"Square cells, `ny` of them across `height`; `nx` is rounded to a multiple of 8."
+"Square cells, `ny` of them across `height`, and as many as fit best across `width`."
 function Grid(width::Float64, height::Float64, ny::Int)
     h = height / ny
-    nx = max(16, 8 * round(Int, width / h / 8))
+    nx = max(16, round(Int, width / h))
     return Grid(nx, ny, h)
 end
 

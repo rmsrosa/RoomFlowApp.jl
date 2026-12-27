@@ -9,8 +9,12 @@ It runs entirely in the browser. The layout follows
 Once GitHub Pages is on, the simulator is at
 <https://rmsrosa.github.io/RoomFlowApp.jl/>.
 
-Drag fans, windows and furniture, tap one to edit it, and compare two rooms
-side by side under the same physics.
+Drag fans, windows, air conditioners and furniture, tap one to edit it, divide
+the space into up to four rooms with interior walls, and compare two scenes
+under the same physics.
+
+For cooling one room from another, load *AC next door* into A and *AC next door,
+fan* into B under **Ready-made scenes**.
 
 ## Saving and sharing
 
@@ -67,6 +71,11 @@ Boussinesq equations in two dimensions with a constant effective viscosity:
 * The pressure equation is solved by conjugate gradients preconditioned with
   one multigrid cycle, started from the previous pressure.
 * A fan is a strip of body force with a linear pressure curve.
+* An air conditioner takes in room air at the top and returns the same amount at
+  the bottom, colder by its BTU/h over the heat capacity of the flow. The power
+  is spread over the depth of the room, a setting. The thermostat reads the mean
+  temperature of the unit's room and the outlet stays above 8 °C.
+* Interior walls are insulated and have one opening.
 * A window is an open boundary: air enters with zero total pressure
   (Bernoulli, from air at rest outside) and leaves against zero pressure.
 
@@ -97,13 +106,15 @@ scale. The large eddies are plausible, the details are not a prediction.
 | same, min v / max v | -0.2511 / 0.1783 | -0.2453 / 0.1753 |
 | Heated cavity, Ra = 1e5, 64², mean Nu | 4.56 | 4.519 (de Vahl Davis 1983) |
 
-The tests also check the divergence, the balance of the window flow, the
+The tests also check that the air loses the heat an air conditioner removes, the
+divergence, the balance of the window flow, the
 temperature bounds, conservation in a sealed room, and moving objects.
 
 ## Limits
 
 * Two dimensions: a fan is an infinitely long blade, and large eddies merge
-  instead of breaking up. A chair or table blocks the whole depth of the room.
+  instead of breaking up. A chair or table blocks the whole depth of the room,
+  and a door is as wide as the room is deep. For a real door, reduce the opening.
 * In a room with one opening, all the air that enters must leave through it.
 * No humidity, radiation, wind outside, or heat capacity of the walls.
 * Tested in Chromium 159 (Playwright) and Node 24. Node 22 rejects the module.

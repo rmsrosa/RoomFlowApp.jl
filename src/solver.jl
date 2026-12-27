@@ -9,6 +9,20 @@
 
 const GRAVITY = 9.81
 const BETA = 1/300
+const HEAT_CAPACITY = 1200.0            # of a cubic meter of air, J/(m^3 K)
+const WATTS_PER_BTU = 0.29307           # 1 BTU/h in watts
+const SLOT = 0.15                       # nominal outlet of an air conditioner, m
+const COLDEST = 8.0                     # its lowest outlet temperature, C
+
+# The faces of an air conditioner through which air passes. The velocity on them
+# is given and not computed: they are closed for the pressure.
+struct Duct
+    item::Item
+    intake::Vector{Int}                 # indices into v
+    outlet::Vector{Int}                 # indices into v
+    vanes::Vector{Int}                  # indices into u, just above the outlet
+    zone::NTuple{2,Float64}             # the room it hangs in
+end
 
 mutable struct Simulation
     room::Room
@@ -36,15 +50,18 @@ mutable struct Simulation
     iterations::Int
     lid::Float64                # tangential velocity of the ceiling, for validation
     open::Bool                  # whether the room has a window
+    ducts::Vector{Duct}
 end
 
 function Simulation(room::Room, physics::Physics=Physics(); ny::Int=96)
     ny % 8 == 0 || throw(ArgumentError("ny must be a multiple of 8."))
     g = Grid(room.width, room.height, ny)
     f() = field(g)
-    s = Simulation(room, physics, ny, g, f(), f(), f(), zeros(g.nx+2, g.ny+2), f(), f(), f(), f(), f(),
-                   f(), f(), f(), f(), f(), zeros(g.nx, g.ny), PressureSolver(g.nx, g.ny),
-                   0.0, 0.01, 0, 0.0, false)
+    # The multigrid solver needs a multiple of 8 columns: the extra ones are solid.
+    columns = 8cld(g.nx, 8)
+    s = Simulation(room, physics, ny, g, f(), f(), f(), zeros(columns+2, g.ny+2), f(), f(), f(), f(), f(),
+                   f(), f(), f(), f(), f(), zeros(columns, g.ny), PressureSolver(columns, g.ny),
+                   0.0, 0.01, 0, 0.0, false, Duct[])
     rebuild!(s)
     reset_flow!(s)
     return s
@@ -55,6 +72,7 @@ function reset_flow!(s::Simulation)
     fill!(s.T, s.physics.initial)
     s.time = 0.0
     ambient!(s)
+    blow_ducts!(s, s.u, s.v)
     return nothing
 end
 
@@ -69,8 +87,9 @@ function rebuild!(s::Simulation)
         s.solid[i,j] = 0.0
     end
     for a in s.room.items
-        Ts, hs = a.kind == HEATER ? (a.temperature, 0.03) : (q.walls, q.wall)
-        solids(a) do x0, y0, x1, y1
+        Ts, hs = a.kind == HEATER ? (a.temperature, 0.03) :
+                 a.kind == AC || a.kind == WALL ? (q.walls, 0.0) : (q.walls, q.wall)
+        solids(a, height(g)) do x0, y0, x1, y1
             # At least one cell thick, so that thin objects are never porous.
             i0 = clamp(round(Int, x0/h) + 1, 1, nx); i1 = clamp(max(i0, round(Int, x1/h)), 1, nx)
             j0 = clamp(round(Int, y0/h) + 1, 1, ny); j1 = clamp(max(j0, round(Int, y1/h)), 1, ny)
@@ -106,6 +125,10 @@ function rebuild!(s::Simulation)
         end
         s.open = true
     end
+    empty!(s.ducts)
+    for a in s.room.items
+        a.kind == AC && push!(s.ducts, duct(s, a))
+    end
     l = s.pressure.levels[1]
     @inbounds for j in 1:ny, i in 1:nx+1
         l.ax[i,j] = s.au[i+G,j+G]
@@ -118,12 +141,83 @@ function rebuild!(s::Simulation)
         s.u[k] *= s.au[k]
         s.v[k] *= s.av[k]
     end
+    blow_ducts!(s, s.u, s.v)
     # Cells that stop being solid start from the solid temperature.
     @inbounds for k in eachindex(s.T)
         s.solid[k] == 1 && (s.T[k] = s.Ts[k])
     end
     ambient!(s)
     return nothing
+end
+
+# Collect the open faces of an air conditioner: air goes in at the top and out at
+# the bottom. An outlet in front would be closer to the real thing, but in two
+# dimensions such a jet closes off the space above it, and the unit then takes in
+# its own cold air. In a real room air flows around the sides of the jet.
+function duct(s::Simulation, a::Item)
+    g, h, S = s.grid, s.grid.h, size(s.u, 1)
+    i0 = clamp(round(Int, (a.x - a.w/2)/h) + 1, 1, g.nx) + G
+    i1 = clamp(max(i0 - G, round(Int, (a.x + a.w/2)/h)), 1, g.nx) + G
+    j0 = clamp(round(Int, (a.y - a.h/2)/h) + 1, 1, g.ny) + G
+    j1 = clamp(max(j0 - G, round(Int, (a.y + a.h/2)/h)), 1, g.ny) + G
+    outlet, intake = Int[], Int[]
+    for i in i0:i1
+        s.solid[i,j0-1] == 0 && push!(outlet, (j0-1)*S + i)
+        s.solid[i,j1+1] == 0 && push!(intake, j1*S + i)
+    end
+    vanes = Int[(j0-1)*S + i for i in i0+1:i1]
+    zone = (0.0, Inf)
+    for z in zones(s.room)
+        z[1] - h <= a.x <= z[2] + h && (zone = z)
+    end
+    return Duct(a, intake, outlet, vanes, zone)
+end
+
+# Air through a duct in m^2/s.
+flow(d::Duct) = isempty(d.intake) || isempty(d.outlet) ? 0.0 : d.item.speed*SLOT
+
+direction(d::Duct) = d.item.side == LEFT ? 1.0 : -1.0
+
+function blow_ducts!(s::Simulation, u::Matrix{Float64}, v::Matrix{Float64})
+    for d in s.ducts
+        q = flow(d)/s.grid.h
+        for k in d.outlet
+            v[k] = -q/length(d.outlet)
+        end
+        for k in d.intake
+            v[k] = -q/length(d.intake)
+        end
+        # The vanes are inside the unit. Advection carries their velocity out
+        # through the outlet, which tilts the jet.
+        for k in d.vanes
+            u[k] = q > 0 ? direction(d)*q/length(d.outlet)/tand(clamp(d.item.angle, 15.0, 90.0)) : 0.0
+        end
+    end
+end
+
+# Heat through the ducts. The unit removes up to its capacity, less when the mean
+# temperature of its room is within one degree of the thermostat, and nothing
+# below it. The intake alone would not do as a sensor: in two dimensions a single
+# pocket of cold air passing by switches the unit off.
+function cool!(s::Simulation)
+    for d in s.ducts
+        a, q = d.item, flow(d)
+        a.cooling = 0.0
+        q > 0 || continue
+        warm = 0.0
+        for k in d.intake
+            warm += s.T[k]/length(d.intake)
+        end
+        watts = WATTS_PER_BTU*a.power*clamp(mean_temperature(s, d.zone...) - a.temperature, 0.0, 1.0)
+        a.supply = max(warm - watts/(HEAT_CAPACITY*s.physics.depth*q), min(warm, COLDEST))
+        a.cooling = (warm - a.supply)*HEAT_CAPACITY*s.physics.depth*q/WATTS_PER_BTU
+        for k in d.outlet
+            s.fy[k] = s.v[k]*a.supply
+        end
+        for k in d.intake
+            s.fy[k] = s.v[k]*s.T[k]
+        end
+    end
 end
 
 # Exterior cells next to a window hold outside air.
@@ -262,12 +356,12 @@ end
 end
 
 function project!(s::Simulation, dt::Float64)
-    nx, ny = s.grid.nx, s.grid.ny
+    nx, ny, columns = s.grid.nx, s.grid.ny, s.pressure.levels[1].nx
     u, v, un, vn, au, av, b, p = s.u, s.v, s.un, s.vn, s.au, s.av, s.b, s.p
-    S, P = size(u, 1), nx + 2
+    S, P = size(u, 1), columns + 2
     fastest = 0.0
     @inbounds for j in 1:ny
-        k, m = (j+G-1)*S + G, (j-1)*nx
+        k, m = (j+G-1)*S + G, (j-1)*columns
         for i in 1:nx
             b[m+i] = un[k+i] - un[k+i+1] + vn[k+i] - vn[k+i+S]
             fastest = max(fastest, abs(un[k+i]), abs(vn[k+i]))
@@ -314,6 +408,7 @@ function advance_temperature!(s::Simulation, dt::Float64)
                       solid[k] == 1 ? hs[k]*(T[k-S]-Ts[k]) : hs[k-S]*(Ts[k-S]-T[k])
         end
     end
+    cool!(s)
     @inbounds for j in G+1:G+ny, k in row(S, j, G+1:G+nx)
         solid[k] == 1 && continue
         # Subtracting T div(u) removes the effect of the pressure tolerance.
@@ -356,20 +451,23 @@ function step!(s::Simulation, dtmax::Float64=Inf)
     for a in s.room.items
         a.kind == FAN && blow!(s, a, dt)
     end
+    blow_ducts!(s, s.un, s.vn)
     project!(s, dt)
+    blow_ducts!(s, s.u, s.v)
     advance_temperature!(s, dt)
     s.time += dt
     return dt
 end
 
-function mean_temperature(s::Simulation)
+"Mean air temperature between two abscissas, or of everything. NaN where there is no air."
+function mean_temperature(s::Simulation, x0::Float64=0.0, x1::Float64=Inf)
     total, n = 0.0, 0
     @inbounds for j in G+1:G+s.grid.ny, i in G+1:G+s.grid.nx
-        s.solid[i,j] == 1 && continue
+        (s.solid[i,j] == 1 || !(x0 < xc(s.grid, i) < x1)) && continue
         total += s.T[i,j]
         n += 1
     end
-    return total / max(n, 1)
+    return total / n
 end
 
 "Outside air entering through all windows, in m^2/s (m^3/s per meter of room depth)."
@@ -388,7 +486,7 @@ end
 function max_divergence(s::Simulation)
     worst = 0.0
     @inbounds for j in G+1:G+s.grid.ny, i in G+1:G+s.grid.nx
-        worst = max(worst, abs(s.u[i+1,j] - s.u[i,j] + s.v[i,j+1] - s.v[i,j]))
+        s.solid[i,j] == 1 || (worst = max(worst, abs(s.u[i+1,j] - s.u[i,j] + s.v[i,j+1] - s.v[i,j])))
     end
     return worst / s.grid.h
 end

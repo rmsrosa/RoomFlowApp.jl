@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RoomFlowApp.jl</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin:0; height:100%; background:#0a1120; color:#dceafb; font:16px system-ui; overflow:hidden }
+  main { display:flex; flex-direction:row-reverse; height:100dvh }
+  #scene { flex:1; min-width:0; position:relative }
+  #panel { width:360px; position:relative }
+  .portrait main { flex-direction:column; align-items:center }
+  .portrait #scene { flex:none; width:100% }
+  .portrait #panel { flex:1; min-height:0; width:min(100%, 480px) }
+  canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; user-select:none; -webkit-user-select:none }
+  #status { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); width:min(32em, 80vw); text-align:center }
+  [hidden] { display:none !important }
+  dialog { box-sizing:border-box; width:min(26rem, calc(100vw - 24px)); max-height:85dvh; overflow:auto; padding:18px;
+           background:#0d1628; color:inherit; border:1px solid #475569; border-radius:12px }
+  dialog::backdrop { background:#0009 }
+  dialog h2 { margin:0 0 14px; font-size:20px }
+  dialog p { margin:10px 0; color:#a9bcd2; font-size:14px }
+  dialog label { display:block; margin:0 0 5px; font-size:14px; color:#a9bcd2 }
+  dialog form, dialog li, .row { display:flex; flex-wrap:wrap; gap:8px }
+  dialog form label, .row label { flex-basis:100%; margin:0 }
+  dialog input { flex:1; min-width:0 }
+  dialog input, dialog button { box-sizing:border-box; height:44px; padding:0 14px; font:16px system-ui; color:inherit;
+                                background:#14203a; border:1px solid #475569; border-radius:8px }
+  dialog button { cursor:pointer }
+  dialog button.main { background:#2563eb; border-color:#2563eb; color:#fff }
+  dialog :focus-visible { outline:2px solid #7dd3fc; outline-offset:1px }
+  dialog ul { list-style:none; margin:14px 0; padding:0; display:grid; gap:8px }
+  dialog li .name { flex:1; min-width:0; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  #close { width:100%; margin-top:16px }
+  #toast { position:fixed; top:14px; left:50%; transform:translateX(-50%); box-sizing:border-box; max-width:calc(100vw - 24px);
+           padding:10px 16px; background:#e6effa; color:#0a1120; border-radius:8px; z-index:1 }
+</style>
+<main>
+  <section id="scene"><canvas aria-label="Rooms with moving air. Drag objects to move them."></canvas></section>
+  <section id="panel"><canvas aria-label="Simulation controls"></canvas></section>
+</main>
+<div id="status" role="status">Loading the simulator…</div>
+<dialog id="scenes" aria-labelledby="scenes-title">
+  <h2 id="scenes-title">My scenes</h2>
+  <form>
+    <label for="name">Save the current rooms and settings as</label>
+    <input id="name" name="name" maxlength="60" autocomplete="off">
+    <button class="main">Save</button>
+  </form>
+  <p id="empty">No saved scenes yet. They are kept in this browser only.</p>
+  <p id="volatile">This browser does not allow saving. Scenes will be lost when the page closes; use Copy link instead.</p>
+  <ul></ul>
+  <div class="row">
+    <label for="link">Open a link</label>
+    <input id="link" autocomplete="off" spellcheck="false">
+    <button id="open" type="button">Open</button>
+  </div>
+  <button id="close" type="button">Close</button>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script src="./host.js"></script>
+</html>

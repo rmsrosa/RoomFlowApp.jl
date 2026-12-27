@@ -129,12 +129,23 @@ function rebuild!(s::Simulation)
     for a in s.room.items
         a.kind == AC && push!(s.ducts, duct(s, a))
     end
+    # Only interior faces couple the pressure of two cells. The columns that pad
+    # the pressure grid stay closed.
     l = s.pressure.levels[1]
-    @inbounds for j in 1:ny, i in 1:nx+1
+    @inbounds for j in 1:ny, i in 2:nx
         l.ax[i,j] = s.au[i+G,j+G]
     end
-    @inbounds for j in 1:ny+1, i in 1:nx
+    @inbounds for j in 2:ny, i in 1:nx
         l.ay[i,j] = s.av[i+G,j+G]
+    end
+    fill!(l.outside, 0.0)
+    @inbounds for j in 1:ny
+        l.outside[1,j] += s.au[G+1,j+G]
+        l.outside[nx,j] += s.au[G+nx+1,j+G]
+    end
+    @inbounds for i in 1:nx
+        l.outside[i,1] += s.av[i+G,G+1]
+        l.outside[i,ny] += s.av[i+G,G+ny+1]
     end
     coarsen!(s.pressure)
     @inbounds for k in eachindex(s.u)
@@ -432,6 +443,14 @@ function stable_dt(s::Simulation)
     h = s.grid.h
     diffusivity = s.physics.nu * max(1.0, 1/s.physics.prandtl)
     return min(0.7h/fastest, 0.2h^2/diffusivity, 0.05)
+end
+
+"Whether the state is that of air in a room: no velocity of 60 m/s, infinity or NaN."
+function healthy(s::Simulation)
+    @inbounds for k in eachindex(s.u)
+        abs(s.u[k]) + abs(s.v[k]) < 60 && abs(s.T[k]) < 1000 || return false
+    end
+    return true
 end
 
 "Advance one time step, at most `dtmax` long. Returns its length."

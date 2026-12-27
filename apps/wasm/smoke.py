@@ -126,6 +126,13 @@ with sync_playwright() as p:
     other.mouse.click(168, 162); settle(other, 3000)
     shot(other, "two_rooms")
     assert len(report(other)["x"]) == n + 2 and ".8.1." in report(other)["code"], "wall"
+    # A window on the right wall of a room whose grid is padded.
+    parts = changed.split(".")
+    parts[14 + 1] = "h2"                               # room A becomes 6.14 m wide
+    parts[14 + 4 + 1] = "2"                            # and its window moves to the right
+    other.evaluate("location.hash = 's=" + ".".join(parts) + "'"); settle(other, 8000)
+    r = report(other)
+    assert r["code"].split(".")[15] == "h2" and r["time"] > 1 and 15 < r["T"][0] < 40, "right window"
     context.close()
     assert not errors, errors
     browser.close()

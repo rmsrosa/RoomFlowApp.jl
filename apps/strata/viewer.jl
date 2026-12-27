@@ -51,7 +51,8 @@ mutable struct App
     rate::Int32
     scenes_open::Bool
     actual::Float64                     # simulated seconds per second
-    request::Int32                      # for the host: 1 copy a link, 2 open the saved scenes
+    request::Int32                      # for the host: 1 copy a link, 2 open the saved scenes,
+                                        # 3 say that the air was restarted
 end
 
 function new_history(sim::Simulation)
@@ -112,6 +113,12 @@ function tick!(app::App, dtmax::Float64)
         visible(app, k) || continue
         s = app.studios[k]
         step!(s.sim, dt)
+        if !healthy(s.sim)
+            # A failure of the numerical method. Show it, and not its results.
+            restart!(app)
+            app.request = 3
+            return dt
+        end
         RoomFlowApp.advance!(s.tracers, s.sim, dt)
         n = length(s.history[1])
         if app.time + dt >= n*HISTORY_STEP && n < 1200

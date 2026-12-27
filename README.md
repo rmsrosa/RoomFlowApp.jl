@@ -41,14 +41,14 @@ julia +1.12.7 -O0 --project=apps/wasm apps/wasm/build.jl
 python -m http.server --directory apps/wasm/dist
 ```
 
-The last command before the server took 6 to 8 minutes on a two-core machine. While working on
+The build itself takes 6 to 8 minutes on a two-core machine. While working on
 `src/` use the native tests, and compile when they pass. After a change in
 `host.js`, `worker.js` or `index.html` it is enough to copy them to `dist/`.
 
 `python apps/wasm/bundle.py room.html` packs the site into one file of about
-0.7 MB that opens without a server. `smoke.py` exercises the site in Chromium, `share_test.jl` the scene format,
-and `parity.mjs` and `parity.jl` (Node 24) print the same digits when the
-WebAssembly module agrees with native Julia. The workflow in `.github/` runs
+0.7 MB that opens without a server. `smoke.py` exercises the site in Chromium
+and `share_test.jl` the scene format. `parity.mjs` (Node 24) and `parity.jl`
+print the same digits when WebAssembly agrees with native Julia. The workflow in `.github/` runs
 all of this and publishes to GitHub Pages when started by hand on `main`,
 after choosing **GitHub Actions** under Settings → Pages.
 

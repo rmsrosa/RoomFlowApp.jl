@@ -12,7 +12,7 @@ include("solver.jl")
 include("tracers.jl")
 
 export Room, Item, Physics, Simulation, FAN, WINDOW, BLOCK, TABLE, CHAIR, HEATER, AC, WALL,
-       rebuild!, reset_flow!, step!, mean_temperature, zones, window_exchange, max_divergence,
+       rebuild!, reset_flow!, step!, mean_temperature, zones, window_exchange, max_divergence, healthy,
        velocity_at, temperature_at, vorticity_at, preset, PRESETS, Tracers, advance!
 
 end

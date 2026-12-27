@@ -131,3 +131,32 @@ end
     run!(g, 2.0)
     @test max_divergence(g) < 0.05
 end
+
+@testset "Windows in rooms of any size" begin
+    # The pressure grid is padded unless the number of columns is a multiple of 8.
+    # A window must open to the outside in either case, on every wall.
+    for (n, w) in enumerate(4.0:0.13:5.1), side in Int32.(1:4)
+        room = Room(w, 3.0, [Item(WINDOW, side == 2 ? w : side == 1 ? 0.0 : w/2, side == 4 ? 3.0 : side == 3 ? 0.0 : 1.5, 0.1, 1.2; side),
+                             RoomFlowApp.fan(w/2; speed=3.0, angle=side <= 2 ? 0.0 : 90.0)])
+        s = Simulation(room; ny=48)
+        worst = 0
+        while s.time < 3
+            step!(s)
+            worst = max(worst, s.iterations)
+        end
+        @test worst <= 8
+        @test max_divergence(s) < 0.05
+    end
+    # A window on the right is the mirror image of one on the left.
+    # These widths are whole numbers of cells, so that both have the same grid.
+    for w in (64:71)/16
+        left, right = map((1, 2)) do side
+            place(x) = side == 1 ? x : w - x
+            room = Room(w, 3.0, [Item(WINDOW, place(0.0), 1.5, 0.1, 1.2; side=Int32(side)),
+                                 RoomFlowApp.fan(place(0.625); angle=side == 1 ? 0.0 : 180.0)])
+            run!(Simulation(room; ny=48), 4.0)
+        end
+        @test window_exchange(right) ≈ window_exchange(left) rtol=0.02
+        @test mean_temperature(right) ≈ mean_temperature(left) atol=0.02
+    end
+end

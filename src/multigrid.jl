@@ -2,8 +2,9 @@
 #
 #     sum over the open faces of a cell of  a * (p_cell - p_neighbor) = b.
 #
-# A face coefficient a is 1 between two fluid cells, 0 at a solid wall, and 1
-# at a window, whose outer neighbor has p = 0. The coefficients on a coarse
+# A face coefficient a is 1 between two fluid cells and 0 at a solid wall. The
+# windows of a cell, whose outer neighbors have p = 0, only add to its diagonal,
+# through `outside`. The coefficients on a coarse
 # level are face averages of the finer ones, so solids of any shape need no
 # special treatment, and the operator is symmetric.
 
@@ -12,12 +13,14 @@ struct Level
     ny::Int
     ax::Matrix{Float64}     # (nx+1, ny), ax[i,j] on the left face of cell i
     ay::Matrix{Float64}     # (nx, ny+1)
+    outside::Matrix{Float64}    # number of windows of a cell
+    diagonal::Matrix{Float64}
     d::Matrix{Float64}      # inverse diagonal, zero in solid cells
     x::Matrix{Float64}      # padded by one cell
     b::Matrix{Float64}
 end
 
-Level(nx::Int, ny::Int) = Level(nx, ny, zeros(nx+1, ny), zeros(nx, ny+1), zeros(nx, ny),
+Level(nx::Int, ny::Int) = Level(nx, ny, zeros(nx+1, ny), zeros(nx, ny+1), zeros(nx, ny), zeros(nx, ny), zeros(nx, ny),
                                 zeros(nx+2, ny+2), zeros(nx, ny))
 
 struct PressureSolver
@@ -40,7 +43,8 @@ end
 
 function set_diagonal!(l::Level)
     @inbounds for j in 1:l.ny, i in 1:l.nx
-        s = l.ax[i,j] + l.ax[i+1,j] + l.ay[i,j] + l.ay[i,j+1]
+        s = l.ax[i,j] + l.ax[i+1,j] + l.ay[i,j] + l.ay[i,j+1] + l.outside[i,j]
+        l.diagonal[i,j] = s
         l.d[i,j] = s > 0 ? 1/s : 0.0
     end
 end
@@ -55,6 +59,9 @@ function coarsen!(s::PressureSolver)
         end
         @inbounds for j in 1:c.ny+1, i in 1:c.nx
             c.ay[i,j] = (f.ay[2i-1,2j-1] + f.ay[2i,2j-1]) / 2
+        end
+        @inbounds for j in 1:c.ny, i in 1:c.nx
+            c.outside[i,j] = (f.outside[2i-1,2j-1] + f.outside[2i,2j-1] + f.outside[2i-1,2j] + f.outside[2i,2j]) / 2
         end
         set_diagonal!(c)
     end
@@ -105,7 +112,7 @@ function vcycle!(s::PressureSolver, k::Int)
         return
     end
     c = s.levels[k+1]
-    x, ax, ay, d, b, nx = l.x, l.ax, l.ay, l.d, l.b, l.nx
+    x, ax, ay, d, g, b, nx = l.x, l.ax, l.ay, l.d, l.diagonal, l.b, l.nx
     t = nx + 2
     fill!(c.b, 0.0)
     # Black cells have just been relaxed, so only red ones have a residual.
@@ -114,7 +121,7 @@ function vcycle!(s::PressureSolver, k::Int)
         row = ((j-1)>>1)*c.nx
         for i in 1+(j&1):2:nx
             d[n+i] == 0 && continue
-            c.b[row+((i+1)>>1)] += b[n+i] - x[o+i]/d[n+i] + ax[m+i]*x[o+i-1] + ax[m+i+1]*x[o+i+1] +
+            c.b[row+((i+1)>>1)] += b[n+i] - g[n+i]*x[o+i] + ax[m+i]*x[o+i-1] + ax[m+i+1]*x[o+i+1] +
                                    ay[n+i]*x[o+i-t] + ay[n+i+nx]*x[o+i+t]
         end
     end
@@ -131,13 +138,13 @@ function vcycle!(s::PressureSolver, k::Int)
 end
 
 function apply!(y::Matrix{Float64}, l::Level, x::Matrix{Float64})
-    ax, ay, nx, total = l.ax, l.ay, l.nx, 0.0
+    ax, ay, g, nx, total = l.ax, l.ay, l.diagonal, l.nx, 0.0
     s = nx + 2
     @inbounds for j in 1:l.ny
         o, m, n = offsets(l, j)
         for i in 1:nx
             c = x[o+i]
-            z = ax[m+i]*(c-x[o+i-1]) + ax[m+i+1]*(c-x[o+i+1]) + ay[n+i]*(c-x[o+i-s]) + ay[n+i+nx]*(c-x[o+i+s])
+            z = g[n+i]*c - ax[m+i]*x[o+i-1] - ax[m+i+1]*x[o+i+1] - ay[n+i]*x[o+i-s] - ay[n+i+nx]*x[o+i+s]
             y[n+i] = z
             total += c * z
         end

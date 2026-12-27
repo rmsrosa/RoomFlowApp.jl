@@ -6,11 +6,16 @@ const panel = document.querySelector('#panel canvas');
 const status = document.querySelector('#status');
 const contexts = {scene:scene.getContext('2d', {alpha:false}), panel:panel.getContext('2d', {alpha:false})};
 const test = location.search === '?test';
-let worker, busy = true, rooms = 2, settle = 12;
+let worker, started = false, busy = true, rooms = 2, settle = 12;
 let points = [], inputs = [], remove = false, restore = null;
 let pointer = {x:-1, y:-1, flags:0};
 
 function problem(message) {
+  if (started) {
+    worker.terminate();
+    say('The simulator stopped because of an internal error. Reload the page to start again. ' + message, true);
+    return;
+  }
   worker?.terminate();
   status.hidden = false;
   status.textContent = 'The simulator could not start. It needs a recent browser with WebAssembly garbage collection. ' + message;
@@ -73,11 +78,13 @@ function receive({data}) {
   if (data.ready) return schedule();
   paint('scene', scene, data.scene);
   if (data.panel) paint('panel', panel, data.panel);
+  started = true;
   rooms = data.rooms;
   status.hidden = true;
   if (data.restored === false) say('This link does not hold a scene for this simulator.');
   if (data.request === 1) copyLink(data.code);
   if (data.request === 2) openScenes(data.code);
+  if (data.request === 3) say('The calculation became unstable, so the air was restarted. This is a bug: please report the scene with Copy link.');
   if (test) {
     globalThis.report = {...data.state, ms:data.ms, steps:data.steps, frames:(globalThis.report?.frames ?? 0) + 1};
   }
@@ -95,12 +102,12 @@ const KEY = 'roomflow-scenes';
 const framed = globalThis.top !== globalThis;
 let code = '', saved = [], persistent = true, toastTimer;
 
-function say(message) {
+function say(message, stay=false) {
   (dialog.open ? dialog : document.body).append(toast);   // above an open dialog
   toast.textContent = message;
   toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
+  if (!stay) toastTimer = setTimeout(() => { toast.hidden = true; }, 1500 + 60*message.length);
 }
 const codeIn = text => text.trim().match(/(?:^|#s=)(-?[0-9a-z]+(?:\.-?[0-9a-z]+)+)$/)?.[1];
 const linkFor = code => framed ? '#s=' + code : location.href.split('#')[0] + '#s=' + code;

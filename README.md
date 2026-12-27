@@ -47,7 +47,8 @@ python -m http.server --directory apps/wasm/dist
 
 The build itself takes 6 to 8 minutes on a two-core machine. While working on
 `src/` use the native tests, and compile when they pass. After a change in
-`host.js`, `worker.js` or `index.html` it is enough to copy them to `dist/`.
+`host.js`, `worker.js` or `index.html`, or of the version in `Project.toml`, it is
+enough to run `julia apps/wasm/site.jl`.
 
 `python apps/wasm/bundle.py room.html` packs the site into one file of about
 0.7 MB that opens without a server. `smoke.py` exercises the site in Chromium
